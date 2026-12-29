@@ -26,8 +26,11 @@ from ai_bom_generator.domain.source_location import SourceLocation
 from ai_bom_generator.security import Redactor
 
 
-_INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
-_HASH_OPTION_RE = re.compile(r"(?:^|\s)--hash(?:=|\s+)(\S+)")
+# Consume direct URLs and quoted marker literals intact before recognizing
+# pip options outside those tokens. An apostrophe is legal in a URL.
+_LINE_TOKEN_RE = re.compile(
+    r"""@\s*\S+|"[^"]*"|'[^']*'|(?<!\S)(?:\#.*|--hash(?:=|\s+)(?P<digest>\S+))"""
+)
 _URL_HASH_RE = re.compile(r"(?:^|&)([A-Za-z][A-Za-z0-9_-]*)=([^&]+)")
 _URL_HASH_ALGORITHMS = frozenset({"blake2b", "blake2s", "md5", "sha1", "sha256", "sha384", "sha512"})
 
@@ -53,9 +56,16 @@ def parse_requirements(
     issues: list[DependencyParseIssue] = []
     for line_number, raw_requirement in logical_lines:
         location = f"line:{line_number}"
-        requirement_text = _INLINE_COMMENT_RE.sub("", raw_requirement).strip()
-        raw_hashes = _HASH_OPTION_RE.findall(requirement_text)
-        requirement_text = _HASH_OPTION_RE.sub("", requirement_text).strip()
+        raw_hashes: list[str] = []
+
+        def strip_option(match: re.Match[str]) -> str:
+            if digest := match.group("digest"):
+                raw_hashes.append(digest)
+                return ""
+            token = match.group()
+            return "" if token.startswith("#") else token
+
+        requirement_text = _LINE_TOKEN_RE.sub(strip_option, raw_requirement).strip()
         if not requirement_text:
             continue
         if requirement_text.startswith("-"):
@@ -66,9 +76,15 @@ def parse_requirements(
         except InvalidRequirement:
             issues.append(DependencyParseIssue(location, "entry is not a valid PEP 508 requirement"))
             continue
-        if parsed.url and urlsplit(parsed.url).scheme.lower() in {"", "file"}:
-            issues.append(DependencyParseIssue(location, "local direct reference is not collected"))
-            continue
+        if parsed.url:
+            try:
+                scheme = urlsplit(parsed.url).scheme.lower()
+            except ValueError:
+                issues.append(DependencyParseIssue(location, "direct reference URL is invalid"))
+                continue
+            if scheme in {"", "file"}:
+                issues.append(DependencyParseIssue(location, "local direct reference is not collected"))
+                continue
 
         version = _exact_pinned_version(parsed)
         marker = str(parsed.marker) if parsed.marker is not None else None
@@ -99,10 +115,7 @@ def parse_requirements(
                 source=SourceLocation(path=relative_path, field=location, collector="dependency"),
             )
         )
-        if len(packages) > limits.max_packages:
-            raise DependencyFileLimitError(
-                f"dependency file contains more than {limits.max_packages} packages"
-            )
+        limits.check_package_count(len(packages))
     return parse_result(packages, issues)
 
 
@@ -117,13 +130,13 @@ def _logical_requirement_lines(text: str) -> list[tuple[int, str]]:
         if not parts:
             start_line = line_number
         if stripped.endswith("\\"):
-            parts.append(stripped[:-1].rstrip())
+            parts.append(raw_line.rstrip()[:-1])
             continue
-        parts.append(stripped)
-        logical.append((start_line, " ".join(part for part in parts if part)))
+        parts.append(raw_line)
+        logical.append((start_line, "".join(parts).strip()))
         parts = []
     if parts:
-        logical.append((start_line, " ".join(part for part in parts if part)))
+        logical.append((start_line, "".join(parts).strip()))
     return logical
 
 

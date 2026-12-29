@@ -22,6 +22,35 @@ class DependencyFileTests(unittest.TestCase):
         self.assertEqual(detect_dependency_format("requirements-dev.txt", None), "requirements")
         self.assertEqual(detect_dependency_format("poetry.lock", None), "poetry")
 
+    def test_continuations_preserve_version_url_and_hash_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "requirements.txt"
+            lines = ["demo==1.", "2.3 ", "--hash=sha256:abcd"]
+            url = ["other @ https://example.invalid/file.whl#sha256=aa", "bb"]
+            continuation = "\\\n"
+            path.write_text(continuation.join(lines) + "\n" + continuation.join(url), encoding="utf-8")
+            result = parse_dependency_file(path, path.name, "requirements", Redactor("strict"))
+            self.assertEqual(result.skipped_entries, 0)
+            demo, other = result.packages
+            self.assertEqual((demo.name, demo.version, demo.source.field), ("demo", "1.2.3", "line:1"))
+            self.assertEqual(demo.package_source.artifact_hashes[0].value, "abcd")
+            self.assertEqual(other.source.field, "line:4")
+            self.assertEqual(other.source_locator, "https://example.invalid/file.whl#sha256=aabb")
+            self.assertEqual(other.package_source.artifact_hashes[0].value, "aabb")
+
+    def test_pip_hash_options_are_not_extracted_from_quoted_markers(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "requirements.txt"
+            for quote in ("'", '"'):
+                path.write_text(
+                    f"demo==1; platform_release == {quote}a --hash=sha256:abc b{quote} "
+                    "--hash=sha256:123 # --hash=sha256:456\n", encoding="utf-8",
+                )
+                result = parse_dependency_file(path, path.name, "requirements", Redactor("strict"))
+                package, = result.packages
+                self.assertEqual(package.marker, 'platform_release == "a --hash=sha256:abc b"')
+                self.assertEqual([h.value for h in package.package_source.artifact_hashes], ["123"])
+
     def test_requirements_parser_handles_pep508_hashes_and_skips_directives(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "requirements.txt"

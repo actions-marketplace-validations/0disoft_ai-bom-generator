@@ -34,12 +34,18 @@ use the minimum supported runtime, Python 3.12.
 | test | `bun test tools/release` |
 | check | `bun tools/release/check-tooling.ts` |
 | check | `uv run --python 3.12 python scripts/benchmark_components.py --check --json` |
+| check | `uv run --python 3.12 python scripts/benchmark_workloads.py --check` |
 | check | `uv build` |
 | check | `uv run --python 3.12 python scripts/verify_wheel.py dist` |
 | smoke | `uv run --python 3.12 python scripts/verify_github_action.py` |
 | smoke | `uv run --python 3.12 python scripts/verify_release.py --version <released-version> --publish-run-id <run-id> --smoke-run-id <run-id>` |
 | smoke | `uv run --python 3.12 ai-bom generate tests/fixtures/complete-project --format cyclonedx-json-1.7 --output <temp>/bom.cdx.json --warning-report <temp>/warnings.json --summary <temp>/summary.json` |
 | check | `git diff --check` |
+
+The Python 3.12 CI job also runs
+`uv run --python 3.12 python scripts/benchmark_workloads.py --full` on weekly
+and manual runs. Large cases check correctness and log timings without a
+latency gate. See `docs/engineering/03-performance-budget.md`.
 
 Machine-verifiable documentation drift is covered by
 `tests/test_documentation_contract.py` in the standard test suite. Prose remains
@@ -66,8 +72,7 @@ discovery while using the locked validation environment for dependencies.
 runs clean, warning-only, fail-on-warning, stale-output, and manifest-gated
 action wrapper smoke cases. External actions must use a full commit SHA with a
 human-readable semantic-version comment, while Dependabot maintains both values.
-The only allowlisted moving reference is `0disoft/clarissimi@v0` in
-`.github/workflows/clarissimi.yml`; every other external Action remains SHA-pinned.
+This requirement also applies to the Clarissimi workflow.
 Hosted CI separately invokes the local action on a
 clean Ubuntu, macOS, and Windows runner matrix without caller-side Python or uv
 setup. Matrix fail-fast is disabled so one platform failure does not hide the
@@ -81,11 +86,19 @@ Known releases through `v0.2.0` predate repository-level enforcement and remain
 an explicit verifier exception. The external smoke check reads
 the dedicated `AI-BOM Release Smoke` workflow at the successful run's exact
 `headSha` and requires one exact `owner/repository@v<version>` Action reference.
-The separate mutable-channel workflow can remain on `@v0` without temporary
-release-verification rewrites.
+The separate `@v0` consumer run covers the legacy channel only. It cannot
+verify `@v1` or substitute for the exact-release check.
 PyPI project-root metadata establishes package identity, while the exact-version
 endpoint establishes the requested version and artifacts; a temporarily stale
 project-root `latest` value does not create a false release failure.
+
+## Public schema synchronization
+
+Run `python scripts/sync_schemas.py` to detect drift. After editing the
+public contracts under `schemas/`, use `python scripts/sync_schemas.py --write`
+and review the package changes. The wheel check compares installed resource
+bytes with the public files. The frozen v1.8 fixture uses complete-project
+with SPDX creator and date metadata for all three projections.
 
 ## Required Final Report
 

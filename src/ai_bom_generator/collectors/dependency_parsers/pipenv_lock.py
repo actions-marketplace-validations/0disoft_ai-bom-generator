@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from urllib.parse import urlsplit
 
@@ -59,7 +60,7 @@ def parse_pipenv_lock(
             payload.decode("utf-8"),
             object_pairs_hook=_object_without_duplicate_keys,
         )
-    except (UnicodeDecodeError, json.JSONDecodeError, _DuplicateKeyError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise DependencyParseError("Pipfile.lock is not valid duplicate-free UTF-8 JSON") from exc
     if not isinstance(document, dict):
         raise DependencyParseError("Pipfile.lock root must be an object")
@@ -87,10 +88,7 @@ def parse_pipenv_lock(
         package_count += len(value)
     if not groups:
         raise DependencyParseError("Pipfile.lock does not contain default or develop dependencies")
-    if package_count > limits.max_packages:
-        raise DependencyFileLimitError(
-            f"dependency file contains more than {limits.max_packages} packages"
-        )
+    limits.check_package_count(package_count)
 
     for key, value in document.items():
         if key not in {"_meta", *_GROUPS} and isinstance(value, dict):
@@ -189,13 +187,8 @@ def _parse_package(
     extras = _extras(entry.get("extras"), location, redactor, issues)
     version, requirement = _version_requirement(name, extras, entry.get("version"), location, issues)
     source = _package_source(entry, location, sources, redactor, issues)
-    source = DependencySourceEvidence(
-        source_type=source.source_type,
-        locator=source.locator,
-        channel=source.channel,
-        index=source.index,
-        platform=source.platform,
-        revision=source.revision,
+    source = replace(
+        source,
         artifact_hashes=_artifact_hashes(entry.get("hashes"), location, redactor, issues, limits),
     )
     marker = _package_marker(entry, location, redactor, issues)
@@ -292,7 +285,11 @@ def _package_source(
                 issues.append(DependencyParseIssue(f"{location}.editable", "editable flag is invalid"))
                 editable = False
             return DependencySourceEvidence(source_type="editable" if editable else "path", locator=locator)
-        scheme = urlsplit(value.strip()).scheme.lower()
+        try:
+            scheme = urlsplit(value.strip()).scheme.lower()
+        except ValueError:
+            issues.append(DependencyParseIssue(f"{location}.{key}", "source locator is invalid"))
+            return DependencySourceEvidence(source_type=key)
         return DependencySourceEvidence(
             source_type="url" if scheme in {"http", "https"} else "file",
             locator=locator,

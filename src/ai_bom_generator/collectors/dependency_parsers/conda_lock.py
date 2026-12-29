@@ -44,7 +44,7 @@ def parse_conda_lock(
     try:
         text = payload.decode("utf-8")
         document = yaml.load(text, Loader=_conda_lock_loader(limits.max_conda_lock_yaml_depth))
-    except (UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
+    except (ValueError, yaml.YAMLError, RecursionError) as exc:
         raise DependencyParseError("conda-lock file is not valid bounded UTF-8 YAML") from exc
 
     if not isinstance(document, dict):
@@ -62,10 +62,7 @@ def parse_conda_lock(
     raw_packages = document.get("package")
     if not isinstance(raw_packages, list):
         raise DependencyParseError("conda-lock file does not contain a package array")
-    if len(raw_packages) > limits.max_packages:
-        raise DependencyFileLimitError(
-            f"dependency file contains more than {limits.max_packages} packages"
-        )
+    limits.check_package_count(len(raw_packages))
 
     packages: list[DependencyPackage] = []
     issues: list[DependencyParseIssue] = []
@@ -96,7 +93,12 @@ def parse_conda_lock(
                 DependencyParseIssue(f"{location}.platform", "package platform is not declared in metadata")
             )
             continue
-        if not _is_remote_dependency_locator(locator):
+        try:
+            remote = _is_remote_dependency_locator(locator)
+        except ValueError:
+            issues.append(DependencyParseIssue(f"{location}.url", "package URL is invalid"))
+            continue
+        if not remote:
             issues.append(
                 DependencyParseIssue(f"{location}.url", "local or relative package URL is not collected")
             )
@@ -198,6 +200,10 @@ def _conda_lock_channels(
         if not isinstance(raw_channel, str) or not raw_channel.strip():
             raise DependencyParseError(f"conda-lock metadata channel[{index}] is invalid")
         normalized = raw_channel.strip().rstrip("/")
+        try:
+            urlsplit(normalized)
+        except ValueError as exc:
+            raise DependencyParseError(f"conda-lock metadata channel[{index}] is invalid") from exc
         channels.append((normalized, redactor.redact_text(normalized)))
     return tuple(channels)
 

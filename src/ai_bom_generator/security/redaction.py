@@ -2,23 +2,8 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import unquote_plus
 
-
-SECRET_PATTERNS = [
-    re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"),
-    re.compile(r"(?i)([?&](?:token|access_token|api_key|key|secret|password|credential|authorization)=)[^&\s]+"),
-    re.compile(r"(?i)\b((?:token|access_token|api_key|key|secret|password|credential|authorization)=)[^&\s]+"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
-    re.compile(r"(?i)\b(?:ghp|gho|github_pat|sk|sk-proj)-[A-Za-z0-9_\-]{12,}\b"),
-    re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bya29\.[A-Za-z0-9_\-]{20,}\b"),
-    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    re.compile(r"\bxox(?:a|b|p|r)-[A-Za-z0-9-]{10,}\b"),
-    re.compile(r"\bglpat-[A-Za-z0-9_\-]{12,}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
-    re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}\b"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-]
 
 _SENSITIVE_KEY_NAMES = {
     "access_key",
@@ -37,26 +22,57 @@ _SENSITIVE_KEY_NAMES = {
     "secret",
     "token",
 }
+_ASSIGNMENT_KEYS = "|".join(
+    re.escape(name).replace("_", "[-_]?") for name in sorted(_SENSITIVE_KEY_NAMES)
+)
 
+
+_QUERY_FIELD = re.compile(r"[?&]([^?&#=\s]+)=([^&#\s]+)")
+_URI_USERINFO = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s:@]*:[^/\s@]+@")
+SECRET_PATTERNS = [
+    _URI_USERINFO,
+    re.compile(rf"(?i)\b((?:{_ASSIGNMENT_KEYS})=)[^&\s]+"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL),
+    re.compile(r"(?i)\b(?:(?:gh[pousr]|github_pat)_|(?:ghp|gho|github_pat|sk|sk-proj)-)[A-Za-z0-9_\-]{12,}\b"),
+    re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bya29\.[A-Za-z0-9_\-]{20,}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox(?:a|b|p|r)-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bglpat-[A-Za-z0-9_\-]{12,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+]
 
 class Redactor:
     def __init__(self, mode: str) -> None:
         if mode not in {"strict", "off"}:
             raise ValueError(f"Unsupported redaction mode: {mode}")
         self.mode = mode
+        self._key_decisions: dict[str, bool] = {}
 
     def redact_text(self, value: str) -> str:
         if self.mode == "off":
             return value
         redacted = value
         for pattern in SECRET_PATTERNS:
-            redacted = pattern.sub(lambda match: _mask_match(match), redacted)
+            # Avoid scanning every possible URI scheme start in long hashes.
+            if pattern is _URI_USERINFO and ("://" not in redacted or "@" not in redacted):
+                continue
+            redacted = pattern.sub(_mask_match, redacted)
+        if "=" in redacted and ("?" in redacted or "&" in redacted):
+            redacted = _QUERY_FIELD.sub(_mask_query_field, redacted)
         return redacted
 
     def redact_key_value(self, key: str, value: Any) -> Any:
         if self.mode == "off":
             return value
-        if _is_sensitive_key(key):
+        sensitive = self._key_decisions.get(key)
+        if sensitive is None:
+            sensitive = _is_sensitive_key(key)
+            if len(key) <= 128 and len(self._key_decisions) < 256:
+                self._key_decisions[key] = sensitive
+        if sensitive:
             return "REDACTED"
         return self.redact_json(value)
 
@@ -72,6 +88,12 @@ class Redactor:
         return value
 
 
+def _mask_query_field(match: re.Match[str]) -> str:
+    if _is_sensitive_key(unquote_plus(match.group(1))):
+        return match.group(0)[:match.start(2) - match.start()] + "REDACTED"
+    return match.group(0)
+
+
 def _mask_match(match: re.Match[str]) -> str:
     if match.lastindex:
         return match.group(1) + "REDACTED"
@@ -79,6 +101,15 @@ def _mask_match(match: re.Match[str]) -> str:
 
 
 def _is_sensitive_key(key: str) -> bool:
+    if _matches_sensitive_name(key):
+        return True
+    # Also preserve word boundaries before case folding, including acronym prefixes.
+    words = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", key)
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", words)
+    return words != key and _matches_sensitive_name(words)
+
+
+def _matches_sensitive_name(key: str) -> bool:
     normalized = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
     if normalized in _SENSITIVE_KEY_NAMES:
         return True

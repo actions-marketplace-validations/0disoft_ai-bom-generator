@@ -1,6 +1,6 @@
 # llmnav/1 module
 # id=aibom.config.loading
-# role=Discover or load an in-root aibom.toml file under size and reference budgets, then validate config schema version 1.
+# role=Discover or load an in-root aibom.toml file under size and reference budgets, then validate config schema versions 1, 2 and 2.1.
 # owns=config discovery|bounded TOML loading|config schema validation
 # excludes=CLI option precedence|evidence collection
 # search=load aibom config|discover aibom.toml|validate config schema
@@ -23,7 +23,7 @@ from ai_bom_generator.validation import SchemaValidationError, validate_with_sch
 
 
 CONFIG_SCHEMA_PACKAGE = "ai_bom_generator.config.schema"
-CONFIG_SCHEMA_NAME = "aibom-config-v1.schema.json"
+CONFIG_SCHEMAS = {v: f"aibom-config-v{v}.schema.json" for v in ("1", "2", "2.1")}
 DISCOVERED_CONFIG_NAME = "aibom.toml"
 MAX_CONFIG_BYTES = 1024 * 1024
 MAX_REFERENCE_ENTRIES = 1000
@@ -34,6 +34,7 @@ REFERENCE_SECTIONS = ("dependencies", "datasets", "prompts", "evals", "training"
 class LoadedConfig:
     path: Path | None
     data: dict[str, Any]
+    graph: dict[str, Any] | None = None
 
     def get_table(self, name: str) -> dict[str, Any]:
         value = self.data.get(name, {})
@@ -80,17 +81,21 @@ def load_config(config_path: Path | None, policy: PathPolicy) -> LoadedConfig:
                     f"Config exceeds the {MAX_CONFIG_BYTES} byte read limit: {config_path}",
                     "config",
                 )
-            data = tomllib.loads(payload.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise InvalidInputError(f"Invalid TOML config at {config_path}: {exc}", "config") from exc
     except OSError as exc:
         raise InvalidInputError(f"Cannot read config at {config_path}: {exc}", "config") from exc
+    try:
+        data = tomllib.loads(payload.decode("utf-8"))
+    except ValueError as exc:
+        raise InvalidInputError(f"Invalid TOML config at {config_path}: {exc}", "config") from exc
 
     if not isinstance(data, dict):
         raise InvalidInputError("Config root must be a table.", "config")
     _validate_schema_version(data)
     _validate_reference_budget(data)
     _validate_config_schema(data)
+    if data["schema_version"] in ("2", "2.1"):
+        from ai_bom_generator.config.graph import project
+        return LoadedConfig(resolved, project(data), data)
     return LoadedConfig(path=resolved, data=data)
 
 
@@ -105,8 +110,8 @@ def _validate_schema_version(data: dict[str, Any]) -> None:
     schema_version = data.get("schema_version")
     if schema_version is None:
         raise InvalidInputError("Config schema_version is required.", "config")
-    if schema_version != "1":
-        raise InvalidInputError("Config schema_version must be \"1\".", "config")
+    if not isinstance(schema_version, str) or schema_version not in CONFIG_SCHEMAS:
+        raise InvalidInputError("Config schema_version must be \"1\", \"2\" or \"2.1\".", "config")
 
 
 def _validate_reference_budget(data: dict[str, Any]) -> None:
@@ -123,9 +128,9 @@ def _validate_reference_budget(data: dict[str, Any]) -> None:
 
 
 def _validate_config_schema(data: dict[str, Any]) -> None:
-    schema = resources.files(CONFIG_SCHEMA_PACKAGE).joinpath(CONFIG_SCHEMA_NAME)
+    schema = resources.files(CONFIG_SCHEMA_PACKAGE).joinpath(CONFIG_SCHEMAS[data["schema_version"]])
     try:
         with resources.as_file(schema) as schema_path:
-            validate_with_schema(data, schema_path, "AI-BOM config v1")
+            validate_with_schema(data, schema_path, "AI-BOM config v" + data["schema_version"])
     except SchemaValidationError as exc:
         raise InvalidInputError(str(exc), "config") from exc

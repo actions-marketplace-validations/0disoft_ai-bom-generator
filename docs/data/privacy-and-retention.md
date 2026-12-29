@@ -10,7 +10,7 @@ metadata rather than copying source file contents into telemetry or JSON summari
 
 ## Source of Truth
 
-- Product decision: Do not inspect private dataset contents in MVP.
+- Product decision: Use declared dataset references without reading private dataset contents.
 - Related ADR: docs/adr/0001-initial-architecture-boundaries.md
 
 ## Privacy Boundary
@@ -26,12 +26,20 @@ metadata rather than copying source file contents into telemetry or JSON summari
 - Prompt contents, private dataset rows, model weights, and full eval output contents are not collected by default.
 - BOM output is also a privacy surface and must follow redaction rules, not only the JSON summary.
 
+ADR 0007 authorizes optional model evidence only for enabled sources. Parsed
+identifiers and paths may identify a private model. Review generated BOMs
+before distribution. Disable all three metadata switches to restore default
+collection. The generator retains no source copies or persistent claim cache.
+
 ## Retention Boundary
 
 - The CLI writes requested output artifacts plus evidence-free, persistent,
   destination-adjacent coordination lock files. Lock files contain no project
   evidence and are excluded from the output manifest; retaining their stable
   inode prevents overlapping later writers from splitting lock ownership.
+- The opt-in [export cache](../cli/command-contract.md#incremental-builds-in-v12)
+  contains BOM data. Keep it private and outside the project and bundle.
+  Do not restore it from untrusted sources or upload it with a release.
 - Product telemetry is prohibited by ADR 0005. No background cache, telemetry
   log, or hidden local database is part of the supported runtime.
   The Action's explicit `RUNNER_TEMP` uv cache is ephemeral runtime state and

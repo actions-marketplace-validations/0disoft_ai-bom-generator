@@ -20,8 +20,8 @@ and a warning report.
 3. When `[generation].marker` is configured, read and validate one complete
    producer generation before any governed evidence collection.
 4. Discover known metadata files without reading arbitrary generated output as truth.
-   MVP discovers the in-root `MODEL_CARD.md` path only; it does not copy or
-   parse model-card contents.
+   Default discovery records the in-root `MODEL_CARD.md` path only. ADR 0007
+   permits bounded opt-in front matter, config.json and artifact header reads.
 5. Collect model card paths, training-code references, dependency-file
    references, dataset references, prompt references, eval references, and
    local Git commit references when in-root Git metadata is available. Parse
@@ -52,8 +52,10 @@ and a warning report.
    hashing.
 9. Reopen the configured generation marker after all governed reads and require
    byte-equivalence with the initial complete marker.
-10. Normalize collected evidence into an internal BOM model.
-11. Export to the selected standards-backed BOM format.
+10. Normalize collected evidence. For a bundle, retain the graph, claims
+    and observations as well as per-export identity mappings.
+11. Project evidence into each requested subject and format. Validate
+    exports before publishing the set.
 12. Stage requested JSON outputs in destination-local temporary files.
 13. Build a generation manifest from the staged file bytes, including a
    run-unique generation id plus role, path, size, and SHA-256 digest for every
@@ -77,12 +79,21 @@ Declared dependency, dataset, prompt, eval, and training references must have a
 unique `kind` plus `object_id` identity before export, because CycloneDX
 component `bom-ref` values are derived from that identity.
 
+## Recollection in v1.9
+
+Validate the bundle before collecting local evidence. Reuse selection,
+generation marker checks, strict redaction, hashing and graph assembly.
+Only local arguments and project configuration control file access.
+Compare normalized evidence multisets with their original multiplicities.
+A producer generation marker is evidence. A manifest generation ID is a
+publication detail. No new exports or cache entries are produced.
+
 ## Ownership Boundary
 
 - Input files belong to the caller.
 - Normalized evidence belongs to the current CLI invocation.
-- Generated BOM and warning report are derived artifacts.
-- The tool must not mutate the target model directory in MVP.
+- The bundle, BOMs and review reports are derived artifacts.
+- The tool must not mutate the target model directory during evidence collection.
 
 ## Failure and Recovery
 
@@ -113,7 +124,7 @@ component `bom-ref` values are derived from that identity.
 - Oversized Git metadata files: warning without fabricating a commit.
 - Missing dataset license declarations include absent or blank
   `license_declared` values.
-- Artifact discovery disabled or no include patterns declared: warning without
+- Artifact discovery disabled and no include patterns declared: warning without
   fabricating artifact evidence.
 - Artifact discovery enabled but no default patterns match: warning without
   fabricating artifact evidence.
@@ -137,8 +148,8 @@ component `bom-ref` values are derived from that identity.
 - Security fixture coverage for secret-redaction and symlink-escape projects.
 - Deterministic output check for stable input.
 - Exporter schema or conformance check for every implemented exporter.
-  `spdx-ai` uses local preview-contract validation until full upstream SPDX
-  conformance validation is adopted.
+  CI checks the compatible `spdx-json-3.0.1` fixture and expected upstream
+  rejection of the partial `spdx-ai` preview separately.
 
 ## Review Blockers
 
